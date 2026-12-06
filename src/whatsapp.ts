@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   useMultiFileAuthState,
   type AnyMessageContent,
   type proto,
@@ -64,7 +65,16 @@ export class WhatsAppService {
 
     this.intentionalStop = false;
     const { state, saveCreds } = await useMultiFileAuthState(appPaths.authDir);
-    const { version } = await fetchLatestBaileysVersion();
+    const webVersion = state.creds.registered
+      ? undefined
+      : await fetchLatestWaWebVersion({ timeout: 8000 });
+    const versionInfo = webVersion?.isLatest ? webVersion : await fetchLatestBaileysVersion();
+    const { version } = versionInfo;
+    logger.info({
+      version: version.join("."),
+      source: webVersion?.isLatest ? "whatsapp-web" : versionInfo.isLatest ? "baileys-release" : "bundled",
+      pairing: !state.creds.registered
+    }, "Starting WhatsApp connection");
     this.socket = makeWASocket({
       auth: state,
       version,
@@ -89,12 +99,15 @@ export class WhatsAppService {
 
       if (update.connection === "close") {
         const reason = (update.lastDisconnect?.error as Boom | undefined)?.output?.statusCode;
+        const message = update.lastDisconnect?.error?.message;
+        const lastError = message && reason ? `${message} (code ${reason})` : message;
         const shouldReconnect = !this.intentionalStop && reason !== DisconnectReason.loggedOut && getLicenseStatus().canRun;
+        logger.info({ reason, message, shouldReconnect }, "WhatsApp connection closed");
         this.socket = undefined;
         this.setState({
           connected: false,
           qrDataUrl: undefined,
-          lastError: update.lastDisconnect?.error?.message
+          lastError
         });
         sendSystemAlert(
           shouldReconnect ? "WhatsApp התנתק" : "כשל בחיבור ל־WhatsApp",
